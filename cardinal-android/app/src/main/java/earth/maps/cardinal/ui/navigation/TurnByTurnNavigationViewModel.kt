@@ -69,7 +69,10 @@ class TurnByTurnNavigationViewModel @Inject constructor(
         viewModelScope.launch {
             var wasInternetConnected = connectivityRepository.isInternetConnected.value
             connectivityRepository.isInternetConnected.collect { isConnected ->
-                _state.update { it.copy(isInternetConnected = isConnected) }
+                _state.update {
+                    if (isConnected) it.copy(isInternetConnected = true)
+                    else it.copy(isInternetConnected = false, trafficAvailable = false, rerouteSuggestion = null)
+                }
                 if (isConnected && !wasInternetConnected) {
                     val wrapper = activeWrapper
                     val navigationCore = activeCore

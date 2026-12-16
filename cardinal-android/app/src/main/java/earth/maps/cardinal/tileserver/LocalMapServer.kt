@@ -293,7 +293,7 @@ class LocalMapServer(
                     TAG,
                     "Serving tile /openmaptiles/$z/$x/$y.pbf, size: ${tileData.size} bytes, gzipped: $isGzipped"
                 )
-                // Only set gzip header for built-in database tiles
+                // Sources may contain either raw or gzip-encoded vector tiles.
                 if (isGzipped) {
                     call.response.header("content-encoding", "gzip")
                 }
@@ -541,18 +541,16 @@ class LocalMapServer(
     private suspend fun findTileData(z: Int, x: Long, y: Long): Pair<ByteArray?, Boolean> {
         val tmsY = (2.0.pow(z.toDouble()) - 1 - y).toLong()
 
-        // First try to get tile from built-in database
-        val tileData = basemapDatabase?.let { getTileData(it, z, x, tmsY) }
-        if (tileData != null) {
-            Log.d(TAG, "Tile found in basemap database")
-            return Pair(tileData, true) // gzipped
-        }
-
-        // If not found, try offline databases
-        Log.d(TAG, "Tile not found in basemap database, checking offline databases")
+        // Prefer the expressly downloaded-area tiles, then the bundled low-zoom map.
+        // Never assume that the complete geographic area has been downloaded: check each tile.
         val offlineTileData = getTileDataFromOfflineDatabases(z, x, y)
         if (offlineTileData != null) {
-            return Pair(offlineTileData, false) // not gzipped
+            return Pair(offlineTileData, offlineTileData.isGzipTile())
+        }
+
+        val tileData = basemapDatabase?.let { getTileData(it, z, x, tmsY) }
+        if (tileData != null) {
+            return Pair(tileData, tileData.isGzipTile())
         }
 
         // Check if we should fetch from the internet (not in offline mode)
@@ -566,7 +564,7 @@ class LocalMapServer(
                     TAG,
                     "Successfully fetched tile from internet: size: ${internetTileData.size} bytes"
                 )
-                return Pair(internetTileData, false) // not gzipped
+                return Pair(internetTileData, internetTileData.isGzipTile())
             }
         }
 
@@ -600,6 +598,8 @@ class LocalMapServer(
                 Log.w(TAG, "Failed to fetch tile from internet, status: ${response.status}")
                 null
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error fetching tile from internet", e)
             null
@@ -611,3 +611,6 @@ class LocalMapServer(
         private const val OFFLINE_DATABASE_NAME = "offline_areas.mbtiles"
     }
 }
+
+private fun ByteArray.isGzipTile(): Boolean =
+    size >= 2 && this[0] == 0x1f.toByte() && this[1] == 0x8b.toByte()

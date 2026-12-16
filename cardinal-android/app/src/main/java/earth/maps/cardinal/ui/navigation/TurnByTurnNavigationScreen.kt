@@ -270,7 +270,7 @@ fun NavigationOfflineWarning(
         tonalElevation = 3.dp
     ) {
         Text(
-            text = stringResource(R.string.navigation_offline_reroute_warning),
+            text = stringResource(R.string.navigation_offline_data_warning),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             style = MaterialTheme.typography.bodyMedium
         )

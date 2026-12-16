@@ -19,22 +19,47 @@
 package earth.maps.cardinal.routing
 
 import earth.maps.cardinal.data.AppPreferenceRepository
+import earth.maps.cardinal.data.ConnectivityRepository
+import earth.maps.cardinal.network.HttpRequestException
+import earth.maps.cardinal.network.HttpRequestFailure
 import javax.inject.Inject
 
 class MultiplexedRoutingService
 @Inject constructor(
     private val appPreferenceRepository: AppPreferenceRepository,
     private val onlineRoutingService: ValhallaRoutingService,
-    private val offlineRoutingService: OfflineRoutingService
+    private val offlineRoutingService: OfflineRoutingService,
+    private val connectivityRepository: ConnectivityRepository
 ) : RoutingService {
 
     override suspend fun getRoute(
         request: String,
     ): String {
-        return if (appPreferenceRepository.offlineMode.value) {
-            offlineRoutingService.getRoute(request)
-        } else {
+        // An explicit offline/privacy setting must never send route coordinates online.
+        if (appPreferenceRepository.offlineMode.value) {
+            return offlineRoutingService.getRoute(request)
+        }
+
+        // Automatic mode prefers fresh online routes (including traffic). When the network
+        // disappears, the downloaded graph—not the cached visual map—can handle the request.
+        if (!connectivityRepository.isInternetConnected.value &&
+            offlineRoutingService.hasLocalTilesForRequest(request)
+        ) {
+            return offlineRoutingService.getRoute(request)
+        }
+
+        return try {
             onlineRoutingService.getRoute(request)
+        } catch (error: HttpRequestException) {
+            // Never bypass a genuine NoRoute, access restriction, or other backend rejection.
+            // Only fall back when the online routing service cannot be reached.
+            if (error.failure == HttpRequestFailure.NO_INTERNET &&
+                offlineRoutingService.hasLocalTilesForRequest(request)
+            ) {
+                offlineRoutingService.getRoute(request)
+            } else {
+                throw error
+            }
         }
     }
 }

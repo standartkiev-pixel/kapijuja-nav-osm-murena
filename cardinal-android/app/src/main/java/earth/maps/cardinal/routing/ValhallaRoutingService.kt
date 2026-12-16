@@ -136,50 +136,51 @@ class ValhallaRoutingService(
         }
     }
 
-    /**
-     * Valhalla normally correlates a waypoint to the single closest edge when radius is zero.
-     * For heavy-vehicle routing this can make a perfectly reachable geographic destination
-     * unroutable when the closest edge itself has Truck/Bus access restrictions. A small
-     * candidate radius lets Valhalla choose a nearby edge which is legal for the strict
-     * heavy-vehicle costing model.
-     *
-     * This applies to Truck, Bus, their traffic variants, and coach requests that use AUTO
-     * access semantics while carrying physical vehicle dimensions in costing_options.auto.
-     *
-     * This does NOT disable or soften heavy-vehicle restrictions: the costing model still decides
-     * which candidate edges are legal. It only broadens waypoint-to-road correlation.
-     */
-    private fun prepareVehicleRouteRequest(request: String): String {
-        return try {
-            val root = Json.parseToJsonElement(request).jsonObject
-            val costing = root["costing"]?.jsonPrimitive?.content ?: return request
-            val waypointRadiusMeters =
-                heavyVehicleWaypointRadiusMeters(costing, root) ?: return request
+}
 
-            val locations = root["locations"]?.jsonArray ?: return request
-            val updatedLocations = locations.map { locationElement ->
-                val location = locationElement.jsonObject
-                if (location.containsKey("radius")) {
-                    locationElement
-                } else {
-                    JsonObject(
-                        location.toMutableMap().apply {
-                            put("radius", JsonPrimitive(waypointRadiusMeters))
-                        }
-                    )
-                }
+/**
+ * Valhalla normally correlates a waypoint to the single closest edge when radius is zero.
+ * For heavy-vehicle routing this can make a perfectly reachable geographic destination
+ * unroutable when the closest edge itself has Truck/Bus access restrictions. A small
+ * candidate radius lets Valhalla choose a nearby edge which is legal for the strict
+ * heavy-vehicle costing model.
+ *
+ * This applies to Truck, Bus, their traffic variants, and coach requests that use AUTO
+ * access semantics while carrying physical vehicle dimensions in costing_options.auto.
+ *
+ * This does NOT disable or soften heavy-vehicle restrictions: the costing model still decides
+ * which candidate edges are legal. It only broadens waypoint-to-road correlation.
+ */
+internal fun prepareVehicleRouteRequest(request: String): String {
+    return try {
+        val root = Json.parseToJsonElement(request).jsonObject
+        val costing = root["costing"]?.jsonPrimitive?.content ?: return request
+        val waypointRadiusMeters =
+            heavyVehicleWaypointRadiusMeters(costing, root) ?: return request
+
+        val locations = root["locations"]?.jsonArray ?: return request
+        val updatedLocations = locations.map { locationElement ->
+            val location = locationElement.jsonObject
+            if (location.containsKey("radius")) {
+                locationElement
+            } else {
+                JsonObject(
+                    location.toMutableMap().apply {
+                        put("radius", JsonPrimitive(waypointRadiusMeters))
+                    }
+                )
             }
-
-            JsonObject(
-                root.toMutableMap().apply {
-                    put("locations", JsonArray(updatedLocations))
-                }
-            ).toString()
-        } catch (_: Exception) {
-            // Ferrostar currently emits valid JSON, but routing should never fail only because
-            // this compatibility normalization could not parse a future request shape.
-            request
         }
+
+        JsonObject(
+            root.toMutableMap().apply {
+                put("locations", JsonArray(updatedLocations))
+            }
+        ).toString()
+    } catch (_: Exception) {
+        // Ferrostar currently emits valid JSON, but routing should never fail only because
+        // this compatibility normalization could not parse a future request shape.
+        request
     }
 }
 

@@ -41,12 +41,14 @@ object RoutingModule {
     fun provideRoutingService(
         appPreferenceRepository: AppPreferenceRepository,
         valhallaRoutingService: ValhallaRoutingService,
-        offlineRoutingService: OfflineRoutingService
+        offlineRoutingService: OfflineRoutingService,
+        connectivityRepository: ConnectivityRepository
     ): RoutingService {
         return MultiplexedRoutingService(
             appPreferenceRepository,
             valhallaRoutingService,
-            offlineRoutingService
+            offlineRoutingService,
+            connectivityRepository
         )
     }
 

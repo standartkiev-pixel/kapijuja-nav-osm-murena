@@ -32,6 +32,7 @@ import com.stadiamaps.ferrostar.core.service.FerrostarForegroundServiceManager
 import com.stadiamaps.ferrostar.core.service.ForegroundServiceManager
 import com.stadiamaps.ferrostar.core.toUserLocation
 import earth.maps.cardinal.data.ConnectivityRepository
+import earth.maps.cardinal.data.AppPreferences
 import earth.maps.cardinal.data.LocationRepository
 import earth.maps.cardinal.data.OrientationRepository
 import earth.maps.cardinal.data.RoutingMode
@@ -60,6 +61,7 @@ import uniffi.ferrostar.WellKnownRouteProvider
 import uniffi.ferrostar.stepAdvanceDistanceEntryAndExit
 import uniffi.ferrostar.stepAdvanceDistanceToEndOfStep
 import java.net.HttpURLConnection
+import java.io.File
 import java.util.concurrent.Executor
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -82,10 +84,17 @@ class FerrostarWrapper(
     private val connectivityRepository: ConnectivityRepository
 ) {
     private val coroutineScope = CoroutineScope(Dispatchers.Main)
-    private var isTrafficEnabled = mode.supportsTraffic()
+    private val routePreferences = AppPreferences(context)
+    private val routingTileDir = File(context.filesDir, "valhalla_tiles")
+    private val canUseOnlineTraffic: Boolean
+        get() = mode.supportsTraffic() &&
+            connectivityRepository.isInternetConnected.value &&
+            !routePreferences.loadOfflineMode() &&
+            !routePreferences.loadValhallaApiKey().isNullOrBlank()
+    private var isTrafficEnabled = canUseOnlineTraffic
 
     val isUsingTrafficProfile: Boolean
-        get() = isTrafficEnabled && mode.supportsTraffic()
+        get() = isTrafficEnabled && canUseOnlineTraffic
 
     val routingMode: RoutingMode
         get() = mode
@@ -94,7 +103,7 @@ class FerrostarWrapper(
         get() = currentValhallaCostingProfile.routeProviderProfile
 
     private val currentValhallaCostingProfile: ValhallaCostingProfile
-        get() = mode.valhallaCostingProfile(isTrafficEnabled, previousRouteOptions)
+        get() = mode.valhallaCostingProfile(isUsingTrafficProfile, previousRouteOptions)
 
     val etaCorrectionFactor: Double
         get() = TrafficEtaCalibration.factorForProfile(
@@ -173,23 +182,27 @@ class FerrostarWrapper(
         initialLocation: UserLocation,
         waypoints: List<Waypoint>
     ): TrafficRouteResult {
-        return runTrafficFallbackRouteRequest(
-            supportsTraffic = mode.supportsTraffic(),
+        val useOnlineTraffic = canUseOnlineTraffic
+        if (!useOnlineTraffic) setTrafficEnabled(false)
+        val result = runTrafficFallbackRouteRequest(
+            supportsTraffic = useOnlineTraffic,
             isTrafficEnabled = { isTrafficEnabled },
             setTrafficEnabled = ::setTrafficEnabled,
             fetchRoutes = {
                 core.getRoutes(initialLocation, waypoints)
             }
         )
+        return result.copy(trafficAvailable = result.trafficAvailable && canUseOnlineTraffic)
     }
 
     suspend fun getRoutesForNavigationRefresh(
         initialLocation: UserLocation,
         waypoints: List<Waypoint>
     ): TrafficRouteResult {
-        var trafficEnabledForRequest = isTrafficEnabled
-        return runTrafficFallbackRouteRequest(
-            supportsTraffic = mode.supportsTraffic(),
+        val useOnlineTraffic = canUseOnlineTraffic
+        var trafficEnabledForRequest = isTrafficEnabled && useOnlineTraffic
+        val result = runTrafficFallbackRouteRequest(
+            supportsTraffic = useOnlineTraffic,
             isTrafficEnabled = { trafficEnabledForRequest },
             setTrafficEnabled = { trafficEnabledForRequest = it },
             fetchRoutes = {
@@ -200,6 +213,7 @@ class FerrostarWrapper(
                 ).getRoutes(initialLocation, waypoints)
             }
         )
+        return result.copy(trafficAvailable = result.trafficAvailable && canUseOnlineTraffic)
     }
 
 
@@ -356,9 +370,21 @@ class FerrostarWrapper(
         ).also {
             it.spokenInstructionObserver = androidTtsObserver
             it.deviationHandler = RouteDeviationHandler { _, _, remainingWaypoints ->
+                val canUseOnline = connectivityRepository.isInternetConnected.value &&
+                    !routePreferences.loadOfflineMode()
+                val currentCoordinates = locationProvider.lastLocation?.coordinates
+                val hasDownloadedGraph = currentCoordinates != null &&
+                    remainingWaypoints.isNotEmpty() &&
+                    hasValhallaTilesAt(
+                        routingTileDir,
+                        listOf(currentCoordinates) + remainingWaypoints.map { waypoint ->
+                            waypoint.coordinate
+                        }
+                    )
                 correctiveActionForConnectivity(
-                    isInternetConnected = connectivityRepository.isInternetConnected.value,
-                    remainingWaypoints = remainingWaypoints
+                    isInternetConnected = canUseOnline,
+                    remainingWaypoints = remainingWaypoints,
+                    hasLocalRoutingData = hasDownloadedGraph
                 )
             }
         }
@@ -472,9 +498,10 @@ private fun Exception.canRetryWithoutTrafficProfile(): Boolean {
 
 internal fun correctiveActionForConnectivity(
     isInternetConnected: Boolean,
-    remainingWaypoints: List<Waypoint>
+    remainingWaypoints: List<Waypoint>,
+    hasLocalRoutingData: Boolean = false
 ): CorrectiveAction =
-    if (isInternetConnected) {
+    if (isInternetConnected || hasLocalRoutingData) {
         CorrectiveAction.GetNewRoutes(remainingWaypoints)
     } else {
         CorrectiveAction.DoNothing

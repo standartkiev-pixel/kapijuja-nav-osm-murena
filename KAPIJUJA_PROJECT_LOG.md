@@ -357,3 +357,15 @@ Next chat should:
 ### Offline limitation still open
 
 Country downloads currently use country bounding rectangles and the stock offline storage remains area-oriented. Neighboring-country overlap is therefore not yet a finished physical dedup solution. Do not document exact-border or shared-payload dedup as complete until the storage/reference model is changed and tested.
+
+
+## 2026-12-16 — hybrid online-map and driver-guidance demonstration candidate
+
+- Continue from canonical main `8c86b85128bca867f111f85978e3fff4cf0e47cf` on the existing critical-pass test branch; do not merge unverified changes into main.
+- Reuse the existing OSM-derived Murena vector tiles, MapLibre, Ferrostar and Valhalla. No third-party app assets or layout copy.
+- Existing tile server already fetches individual missing tiles online in automatic mode. Prefer downloaded tile data, then bundled basemap, then online; detect gzip from actual bytes.
+- Automatic routing uses configured online Valhalla when the network is available; local graph is a candidate upon connection loss only if actual waypoint graph tiles exist. Explicit offline/privacy setting remains local-only.
+- Local request converts hosted traffic costing aliases to standard offline Valhalla and preserves vehicle options/waypoint protection. Offline rerouting can request new routes when local graph tiles exist at the current location and remaining waypoints.
+- No route is guaranteed by waypoint coverage alone, and offline closure/traffic data may be stale. The full Europe package and deduplicated storage are not implemented in this demo.
+- Increase maneuver text contrast and size; show actual exit numbers and available secondary destination text from Ferrostar. Keep existing navigation map, speed overlay, voice, profiles and route controls. Clear stale live-traffic status when disconnected. Without a configured hosted API key, use ordinary Valhalla profiles rather than requiring premium traffic aliases.
+- Added a focused regression test; ARM64 CI and physical-device verification are pending at commit time.

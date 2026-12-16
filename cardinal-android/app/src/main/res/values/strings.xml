@@ -65,6 +65,8 @@
     <string name="switch_route">Switch route</string>
     <string name="faster_route_available">Faster route available: saves %1$s</string>
     <string name="navigation_offline_reroute_warning">Not connected to internet. Reroute will fail.</string>
+    <string name="navigation_offline_data_warning">Offline. Rerouting requires downloaded routing data; live traffic is unavailable.</string>
+    <string name="navigation_exit_numbers">Exit %1$s</string>
     <string name="are_you_sure_you_want_to_delete">Are you sure you want to delete \"%1$s\"?</string>
     <string name="delete_place">Delete Place</string>
     <string name="no_saved_places_yet">No saved places yet</string>
@@ -142,7 +144,7 @@
 
     <!-- Offline Mode Settings -->
     <string name="offline_mode_title">Offline Mode</string>
-    <string name="offline_mode_help_text">Enable offline mode to use downloaded map areas without an internet connection</string>
+    <string name="offline_mode_help_text">Force offline-only routing and maps. Leave disabled for automatic online maps and routing with downloaded-data fallback.</string>
     <string name="allow_transit_in_offline_mode_title">Transit Information in Offline Mode</string>
     <string name="allow_transit_in_offline_mode_help_text">Allow fetching of transit information even while offline</string>
     <string name="enabled">Enabled</string>

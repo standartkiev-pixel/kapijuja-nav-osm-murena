@@ -20,55 +20,112 @@ package earth.maps.cardinal.routing
 
 import ValhallaConfigBuilder
 import android.content.Context
-import android.util.Log
 import com.google.gson.FieldNamingPolicy
 import com.google.gson.GsonBuilder
 import com.valhalla.valhalla.ValhallaActor
-import kotlinx.coroutines.CoroutineScope
+import earth.maps.cardinal.tileserver.ValhallaTileUtils
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import uniffi.ferrostar.GeographicCoordinate
 import java.io.File
 
 class OfflineRoutingService(context: Context) : RoutingService {
 
     private val valhallaConfigPath =
         "${context.filesDir}/valhalla.json"
-    private val valhallaActor = ValhallaActor(valhallaConfigPath)
-
-    private val coroutineScope = CoroutineScope(Dispatchers.IO)
+    private val tileDir = File(context.filesDir, "valhalla_tiles")
+    private val valhallaActor by lazy { ValhallaActor(valhallaConfigPath) }
+    private val routeMutex = Mutex()
 
     init {
-        val writer = File(valhallaConfigPath).writer(Charsets.UTF_8)
-        writer.write(
+        File(valhallaConfigPath).writeText(
             GsonBuilder().setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES)
                 .create().toJson(
-                    ValhallaConfigBuilder().withTileDir("${context.filesDir}/valhalla_tiles")
-                        .build()
+                    ValhallaConfigBuilder().withTileDir(tileDir.absolutePath).build()
                 )
         )
-        writer.close()
     }
 
-    override suspend fun getRoute(
-        request: String
-    ): String {
-        try {
-            val valhallaResponse = coroutineScope.async {
-                valhallaActor.route(
-                    request
-                )
-            }.await()
+    suspend fun hasLocalTilesForRequest(request: String): Boolean = withContext(Dispatchers.IO) {
+        hasValhallaTilesAt(tileDir, routeRequestCoordinates(request))
+    }
 
-            Log.d(TAG, valhallaResponse)
-
-            return valhallaResponse
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to route", e)
-            throw e // Re-throw because the clients catch these and show them to the user, real handy for a pre-prod app like this.
+    override suspend fun getRoute(request: String): String = withContext(Dispatchers.IO) {
+        // Offline Valhalla supports the ordinary costing profiles, not Stadia's
+        // hosted traffic aliases. Preserve the vehicle options and waypoint semantics.
+        val localRequest = prepareLocalValhallaRequest(request)
+        routeMutex.withLock {
+            valhallaActor.route(localRequest)
         }
     }
 
     companion object {
         const val TAG = "OfflineRoutingService"
     }
+}
+
+/** Cheap check for actual graph files at each waypoint, not just a downloaded map image.
+ *  This is a candidate for offline routing, not proof of continuous graph coverage.
+ */
+internal fun hasValhallaTilesAt(tileDir: File, locations: List<GeographicCoordinate>): Boolean =
+    locations.isNotEmpty() && locations.all { point ->
+        if (!point.lat.isFinite() || !point.lng.isFinite() ||
+            point.lat < -90.0 || point.lat >= 90.0 ||
+            point.lng < -180.0 || point.lng >= 180.0
+        ) {
+            false
+        } else {
+            val index = ValhallaTileUtils.getTileIndexFromLatLon(2, point.lat, point.lng)
+            val file = File(tileDir, ValhallaTileUtils.getTileDirectoryPath(2, index))
+            file.isFile && file.length() > 0
+        }
+    }
+
+internal fun routeRequestCoordinates(request: String): List<GeographicCoordinate> {
+    return try {
+        val locations = Json.parseToJsonElement(request).jsonObject["locations"]?.jsonArray
+        locations.orEmpty().map { element ->
+            val location = element.jsonObject
+            val lat = location["lat"]?.jsonPrimitive?.doubleOrNull
+            val lon = location["lon"]?.jsonPrimitive?.doubleOrNull
+            if (lat == null || lon == null) return emptyList()
+            GeographicCoordinate(lat, lon)
+        }
+    } catch (_: IllegalArgumentException) {
+        emptyList()
+    }
+}
+
+internal fun prepareLocalValhallaRequest(request: String): String {
+    val root = Json.parseToJsonElement(request).jsonObject
+    val costing = root["costing"]?.jsonPrimitive?.content ?: return request
+    val profile = ValhallaCostingProfile.fromRouteProviderProfile(costing)
+    val localRoot = if (profile.usesTraffic) {
+        val options = root["costing_options"] as? JsonObject
+        JsonObject(root.toMutableMap().apply {
+            put("costing", JsonPrimitive(profile.costingOptionsKey))
+            if (options != null && costing in options) {
+                // Some route adapters key options by the alias rather than standard costing.
+                // Merge without losing either set of physical vehicle restrictions.
+                val standard = options[profile.costingOptionsKey] as? JsonObject
+                val alias = options[costing] as? JsonObject
+                if (alias != null) {
+                    put("costing_options", JsonObject(options.toMutableMap().apply {
+                        remove(costing)
+                        put(profile.costingOptionsKey, JsonObject(alias + standard.orEmpty()))
+                    }))
+                }
+            }
+        })
+    } else root
+    return prepareVehicleRouteRequest(localRoot.toString())
 }

@@ -26,6 +26,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -43,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -55,7 +58,6 @@ import com.stadiamaps.ferrostar.composeui.formatting.EstimatedArrivalDateTimeFor
 import com.stadiamaps.ferrostar.composeui.formatting.LocalizedDistanceFormatter
 import com.stadiamaps.ferrostar.composeui.formatting.LocalizedDurationFormatter
 import com.stadiamaps.ferrostar.composeui.models.CameraControlState
-import com.stadiamaps.ferrostar.composeui.theme.DefaultInstructionRowTheme
 import com.stadiamaps.ferrostar.composeui.theme.DefaultRoadNameViewTheme
 import com.stadiamaps.ferrostar.composeui.theme.InstructionRowTheme
 import com.stadiamaps.ferrostar.composeui.theme.NavigationUITheme
@@ -91,7 +93,7 @@ import kotlin.time.Instant
 
 object CardinalNavigationUITheme : NavigationUITheme {
     override val instructionRowTheme: InstructionRowTheme
-        @Composable get() = DefaultInstructionRowTheme
+        @Composable get() = CardinalDriverInstructionTheme
 
     override val roadNameViewTheme: RoadNameViewTheme
         @Composable get() = DefaultRoadNameViewTheme
@@ -103,6 +105,25 @@ object CardinalNavigationUITheme : NavigationUITheme {
         @Composable get() = DpSize(56.dp, 56.dp)
 }
 
+// Original, high-contrast driver theme using Ferrostar's existing maneuver components.
+object CardinalDriverInstructionTheme : InstructionRowTheme {
+    override val distanceTextStyle: TextStyle
+        @Composable get() = MaterialTheme.typography.headlineMedium.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 30.sp
+        )
+    override val instructionTextStyle: TextStyle
+        @Composable get() = MaterialTheme.typography.titleLarge.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.SemiBold
+        )
+    override val iconTintColor: Color
+        @Composable get() = MaterialTheme.colorScheme.onSurface
+    override val backgroundColor: Color
+        @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
+}
+
 object CardinalTripProgressViewTheme : TripProgressViewTheme {
     override val style: TripProgressViewStyle
         @Composable get() = TripProgressViewStyle.SIMPLIFIED
@@ -111,7 +132,7 @@ object CardinalTripProgressViewTheme : TripProgressViewTheme {
         @Composable
         get() =
             MaterialTheme.typography.titleLarge.copy(
-                color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Normal)
+                color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
 
     override val secondaryTextStyle: TextStyle
         @Composable
@@ -148,20 +169,59 @@ fun CardinalInstructionsView(modifier: Modifier, uiState: NavigationUiState) {
     val instructionTheme = CardinalNavigationUITheme.instructionRowTheme
 
     uiState.visualInstruction?.let { instructions ->
-        InstructionsView(
-            modifier = modifier,
-            instructions = instructions.patchRoundaboutInstructionIcons(currentStep),
-            theme = instructionTheme,
-            remainingSteps = remainingSteps,
-            distanceFormatter = formatter,
-            distanceToNextManeuver = uiState.progress?.distanceToNextManeuver,
-            contentBuilder = { instruction ->
-                CardinalManeuverImage(
-                    content = instruction.primaryContent,
-                    tint = instructionTheme.iconTintColor,
-                )
-            },
-        )
+        val patched = instructions.patchRoundaboutInstructionIcons(currentStep)
+        val exitNumbers = patched.primaryContent.exitNumbers.filter { it.isNotBlank() }.distinct()
+        val secondaryText = patched.secondaryContent?.text?.trim()
+            ?.takeIf { it.isNotBlank() && it != patched.primaryContent.text.trim() }
+        Column(modifier = modifier.fillMaxWidth()) {
+            // Use Ferrostar's real exit numbers and secondary destination text, not
+            // synthetic road-sign predictions or a screenshot of another application.
+            if (exitNumbers.isNotEmpty() || secondaryText != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (exitNumbers.isNotEmpty()) {
+                            Text(
+                                text = stringResource(R.string.navigation_exit_numbers, exitNumbers.joinToString(" / ")),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (secondaryText != null) {
+                            Text(
+                                text = secondaryText,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            InstructionsView(
+                modifier = Modifier.fillMaxWidth(),
+                instructions = patched,
+                theme = instructionTheme,
+                remainingSteps = remainingSteps,
+                distanceFormatter = formatter,
+                distanceToNextManeuver = uiState.progress?.distanceToNextManeuver,
+                contentBuilder = { instruction ->
+                    CardinalManeuverImage(
+                        content = instruction.primaryContent,
+                        tint = instructionTheme.iconTintColor,
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -256,7 +316,7 @@ private fun CardinalTripProgressView(
                 if (onTapExit != null) {
                     Button(
                         onClick = onTapExit,
-                        modifier = Modifier.size(50.dp),
+                        modifier = Modifier.size(56.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = theme.exitButtonBackgroundColor
