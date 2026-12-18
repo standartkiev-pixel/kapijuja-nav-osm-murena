@@ -171,7 +171,13 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          ./gradlew assembleArm64Debug --info --stacktrace --no-daemon 2>&1 | tee ../build-arm64-debug.log
+          df -h .
+          (sleep 240; df -h .; jps -l; for pid in $(jps -l | awk '/GradleDaemon/{print $1}'); do jcmd "$pid" Thread.print | head -n 400 || true; done) &
+          probe=$!
+          trap 'kill "$probe" 2>/dev/null || true' EXIT
+          if ! timeout -k 15s 9m ./gradlew :app:assembleArm64Debug --no-parallel --max-workers=2 --no-daemon --stacktrace --info 2>&1 | tee ../build-arm64-debug.log; then
+            timeout -k 15s 8m ./gradlew :app:assembleArm64Debug --no-parallel --max-workers=1 --no-daemon --stacktrace --info -Dorg.gradle.vfs.watch=false 2>&1 | tee -a ../build-arm64-debug.log
+          fi
 
       - name: Show generated APK metadata
         if: success()
@@ -180,6 +186,16 @@ jobs:
           set -euxo pipefail
           find cardinal-android/app/build/outputs/apk/arm64/debug -maxdepth 1 -type f -name '*.apk' -print -exec ls -lh {} \; -exec sha256sum {} \;
 
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for apk in cardinal-android/app/build/outputs/apk/arm64/debug/*.apk; do
+            unzip -tq "$apk"
+            "$tools/apksigner" verify --verbose "$apk"
+            "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > manifest.txt
+            for item in google.navigation android.intent.action.SEND 'text/plain' '"geo"'; do
+              grep -F "$item" manifest.txt
+            done
+          done
+
       - name: Upload final Kapijuja APK
         if: success()
         uses: actions/upload-artifact@v4
@@ -187,7 +203,7 @@ jobs:
           name: Kapijuja-Murena-Final-arm64-debug
           path: cardinal-android/app/build/outputs/apk/arm64/debug/*.apk
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
 
       - name: Upload build logs
         if: always()
