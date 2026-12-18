@@ -137,7 +137,7 @@ class LocalMapServer(
     private fun io.ktor.server.routing.Routing.handleStyleLight() = get("/style_light.json") {
         try {
             val styleJson = readAssetFile("style_light.json")
-            val modifiedStyleJson = styleJson.replace("{port}", port.toString())
+            val modifiedStyleJson = activeStyle(styleJson)
             call.respondText(
                 modifiedStyleJson, contentType = ContentType.Application.Json
             )
@@ -153,7 +153,7 @@ class LocalMapServer(
     private fun io.ktor.server.routing.Routing.handleStyleDark() = get("/style_dark.json") {
         try {
             val styleJson = readAssetFile("style_dark.json")
-            val modifiedStyleJson = styleJson.replace("{port}", port.toString())
+            val modifiedStyleJson = activeStyle(styleJson)
             call.respondText(
                 modifiedStyleJson, contentType = ContentType.Application.Json
             )
@@ -286,7 +286,7 @@ class LocalMapServer(
                 return@get
             }
 
-            val (tileData, isGzipped) = findTileData(z, x, y)
+            val (tileData, isGzipped) = findTileData(z, x, y, call.request.queryParameters["local"] == "1")
 
             if (tileData != null) {
                 Log.d(
@@ -310,6 +310,39 @@ class LocalMapServer(
                 )
             }
         }
+
+    private fun activeStyle(template: String): String {
+        val style = org.json.JSONObject(template.replace("{port}", port.toString()))
+        val sources = style.getJSONObject("sources")
+        val roads = sources.getJSONObject("openmaptiles")
+        if (isOfflineMode()) {
+            // Let MapLibre overzoom the real parent geometries; never relabel a parent as a child.
+            roads.put("maxzoom", CompactPlan.MAX_ZOOM)
+        } else {
+            // Keep a quiet local road layer below detailed tiles on network loss.
+            sources.put("overview", org.json.JSONObject(roads.toString())
+                .put("maxzoom", CompactPlan.MAX_ZOOM)
+                .put("tiles", org.json.JSONArray().put("http://127.0.0.1:$port/openmaptiles/{z}/{x}/{y}.pbf?local=1")))
+            val layers = style.getJSONArray("layers")
+            val updated = org.json.JSONArray()
+            var inserted = false
+            for (i in 0 until layers.length()) {
+                val layer = layers.getJSONObject(i)
+                if (!inserted && layer.optString("source-layer") == "transportation") {
+                    updated.put(org.json.JSONObject().put("id","local-road-overview")
+                        .put("type","line").put("source","overview").put("source-layer","transportation")
+                        .put("minzoom",12).put("filter",org.json.JSONArray(
+                            """["in","class","motorway","trunk","primary","secondary","tertiary","minor","service"]"""))
+                        .put("paint",org.json.JSONObject().put("line-color","#879399")
+                            .put("line-width",1.6).put("line-opacity",0.65)))
+                    inserted = true
+                }
+                updated.put(layer)
+            }
+            style.put("layers",updated)
+        }
+        return style.toString()
+    }
 
     private fun readAssetFile(fileName: String): String {
         return context.assets.open(fileName).use { inputStream ->
@@ -538,7 +571,7 @@ class LocalMapServer(
     /**
      * Find tile data for given coordinates from available sources
      */
-    private suspend fun findTileData(z: Int, x: Long, y: Long): Pair<ByteArray?, Boolean> {
+    private suspend fun findTileData(z: Int, x: Long, y: Long, localOnly: Boolean = false): Pair<ByteArray?, Boolean> {
         val tmsY = (2.0.pow(z.toDouble()) - 1 - y).toLong()
 
         // Prefer the expressly downloaded-area tiles, then the bundled low-zoom map.
@@ -554,7 +587,7 @@ class LocalMapServer(
         }
 
         // Check if we should fetch from the internet (not in offline mode)
-        if (!isOfflineMode()) {
+        if (!localOnly && !isOfflineMode()) {
             Log.d(TAG, "Tile not found in local caches, attempting to fetch from internet")
             val internetTileData = CoroutineScope(Dispatchers.IO).async {
                 fetchTileFromInternet(z, x, y)

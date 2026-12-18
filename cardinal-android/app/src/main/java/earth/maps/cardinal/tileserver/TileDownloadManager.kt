@@ -227,6 +227,27 @@ class TileDownloadManager(
     internal suspend fun downloadTilesInternal(
         boundingBox: BoundingBox, minZoom: Int, maxZoom: Int, areaId: String, name: String
     ) {
+        if (maxZoom == CompactPlan.MAX_ZOOM) {
+            val area = checkNotNull(offlineAreaDao.getOfflineAreaById(areaId))
+            try {
+                val (size, gaps) = initializeDatabase().use { database ->
+                    CompactMaps(context, database, areaId) { stage, done, total ->
+                        progressReporter?.updateProgress(areaId, name, stage, done, total, false, false)
+                    }.run(boundingBox, minZoom)
+                }
+                val suffix = if (gaps > 0) " · нет данных: $gaps" else ""
+                offlineAreaDao.updateOfflineArea(area.copy(status = DownloadStatus.COMPLETED,
+                    fileSize = size, paused = false, name = name + suffix))
+                progressReporter?.updateProgress(areaId, name, DownloadStage.DONE, 1, 1, true, false)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Compact map download interrupted", e)
+                handleDownloadError(areaId, name)
+                throw e
+            }
+            return
+        }
         var db: SQLiteDatabase? = null
         var basemapResult: Pair<Int, Int>
         var valhallaResult: Pair<Int, Int>
@@ -298,7 +319,7 @@ class TileDownloadManager(
         val db = SQLiteDatabase.openOrCreateDatabase(outputFile, null)
 
         // Initialize MBTiles schema only if database is new
-        if (!dbExists) {
+        if (!dbExists || android.database.DatabaseUtils.longForQuery(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('metadata','tiles','valhalla_tiles')", null) != 3L) {
             Log.d(TAG, "Initializing new MBTiles schema")
             initializeMbtilesSchema(db)
         }
@@ -1344,10 +1365,18 @@ class TileDownloadManager(
                 SQLiteDatabase.OPEN_READWRITE
             )
 
-            deleteUnsharedTiles(db, areaId)
-            deleteUnsharedValhallaTiles(db, areaId)
+            // Every visual row belongs to a single area. Only graph files are shared.
+            db.delete("tiles", "area_id = ?", arrayOf(areaId))
+            db.execSQL("CREATE TABLE IF NOT EXISTS compact_gaps(area_id TEXT,k TEXT,PRIMARY KEY(area_id,k))")
+            db.delete("compact_gaps", "area_id = ?", arrayOf(areaId))
+            db.rawQuery("SELECT file_path FROM valhalla_tiles a WHERE area_id=? AND NOT EXISTS " +
+                "(SELECT 1 FROM valhalla_tiles b WHERE b.hierarchy_level=a.hierarchy_level " +
+                "AND b.tile_index=a.tile_index AND b.area_id<>a.area_id)", arrayOf(areaId)).use {
+                while (it.moveToNext()) File(it.getString(0)).delete()
+            }
+            db.delete("valhalla_tiles", "area_id = ?", arrayOf(areaId))
 
-            val deletedMetadata = db.delete("areas", "area_id = ?", arrayOf(areaId))
+            val deletedMetadata = if (android.database.DatabaseUtils.longForQuery(db, "SELECT count(*) FROM sqlite_master WHERE name='areas'", null) > 0) db.delete("areas", "area_id = ?", arrayOf(areaId)) else 0
             Log.d(TAG, "Deleted $deletedMetadata area metadata entries for area ID: $areaId")
 
             return true

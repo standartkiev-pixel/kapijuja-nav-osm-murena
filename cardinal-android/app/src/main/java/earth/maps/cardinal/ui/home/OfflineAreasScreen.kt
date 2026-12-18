@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import earth.maps.cardinal.R
+import earth.maps.cardinal.tileserver.CompactPlan
 import earth.maps.cardinal.R.dimen
 import earth.maps.cardinal.R.drawable
 import earth.maps.cardinal.data.BoundingBox
@@ -99,11 +100,31 @@ fun OfflineAreasScreen(
 
     val coroutineScope = rememberCoroutineScope()
 
+    var pack by remember { mutableStateOf<String?>(null) }
+    pack?.let { id ->
+        val graph = id == CompactPlan.EUROPE_ROADS
+        val name = if (graph) "Европа · граф Valhalla" else "Европа · карта z11"
+        AlertDialog(
+            onDismissRequest = { pack = null },
+            title = { Text(name) },
+            text = { Text(if (graph)
+                "Все три уровня дорог по регионам Европы. Граф может занять десятки или сотни ГБ. Можно выбрать отдельные страны. При нехватке места загрузка остановится."
+                else "Обзорная карта z5–11. При увеличении детали загружаются онлайн. Для расчёта без сети скачайте ещё граф или выберите страну.") },
+            confirmButton = { TextButton(onClick = {
+                viewModel.startPack(id, CompactPlan.envelope, name)
+                pack = null
+                showEuropeCountries = false
+            }) { Text("Скачать") } },
+            dismissButton = { TextButton(onClick = { pack = null }) { Text("Отмена") } }
+        )
+    }
+
     if (showEuropeCountries) {
         EuropeCountryDownloadScreen(
             viewModel = viewModel,
             isDownloading = isDownloading,
             onBack = { showEuropeCountries = false },
+            onPack = { pack = it },
             onCountrySelected = { countryToDownload = it }
         )
 
@@ -117,7 +138,7 @@ fun OfflineAreasScreen(
                 ),
                 onDismiss = { countryToDownload = null },
                 onDownload = {
-                    viewModel.startDownload(country.boundingBox, country.name)
+                    viewModel.startPack("country-z11-" + country.countryCode, country.boundingBox, country.name)
                     countryToDownload = null
                     showEuropeCountries = false
                 }
@@ -165,7 +186,7 @@ fun OfflineAreasScreen(
                 contentDescription = null,
                 modifier = Modifier.padding(end = 8.dp)
             )
-            Text("Europe - download entire country")
+            Text("Европа · вся карта или страны")
         }
 
         // Existing viewport-area download is deliberately preserved as a secondary tool.
@@ -190,6 +211,12 @@ fun OfflineAreasScreen(
             Text(text = stringResource(R.string.download_new_area))
         }
 
+        if (viewModel.progressText.value.isNotBlank()) {
+            Text(viewModel.progressText.value, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (isDownloading) {
+            TextButton(onClick = { viewModel.pause() }) { Text("Пауза") }
+        }
         // List of offline areas
         Text(
             text = stringResource(R.string.saved_offline_areas),
@@ -211,13 +238,20 @@ fun OfflineAreasScreen(
                 items(offlineAreas) { area ->
                     OfflineAreaItem(
                         area = area, dateFormat = dateFormat, onDeleteClick = {
-                            areaToDelete = area
-                            showDeleteDialog = true
+                            if (!isDownloading) {
+                                areaToDelete = area
+                                showDeleteDialog = true
+                            }
                         }, onSelected = {
                             selectedArea = area
                             onAreaSelected(area)
                         }, isSelected = selectedArea?.id == area.id
                     )
+                    if (!isDownloading && area.status != DownloadStatus.COMPLETED) {
+                        TextButton(onClick = { viewModel.startPack(area.id, area.boundingBox(), area.name) }) {
+                            Text("Продолжить загрузку")
+                        }
+                    }
                 }
             }
         }
@@ -379,7 +413,7 @@ fun DownloadAreaDialog(
     val focusRequester = remember { FocusRequester() }
 
     val minZoom = 5
-    val maxZoom = 14
+    val maxZoom = OfflineAreasViewModel.OFFLINE_AREA_MAX_ZOOM
 
     var nameError by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
@@ -470,6 +504,7 @@ private fun EuropeCountryDownloadScreen(
     viewModel: OfflineAreasViewModel,
     isDownloading: Boolean,
     onBack: () -> Unit,
+    onPack: (String) -> Unit,
     onCountrySelected: (EuropeanCountryDownloadRegion) -> Unit
 ) {
     val countries = remember { EuropeanCountryDownloads.regions() }
@@ -496,12 +531,20 @@ private fun EuropeCountryDownloadScreen(
                 fontWeight = FontWeight.Bold
             )
         }
-        Text(
-            text = "Choose a country. The complete country package includes basemap, offline Valhalla routing and offline geocoder data.",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(bottom = dimensionResource(dimen.padding))
-        )
         LazyColumn {
+            item {
+                for (id in listOf(CompactPlan.EUROPE, CompactPlan.EUROPE_ROADS)) {
+                    val installed = viewModel.offlineAreas.value.any {
+                        it.id == id && it.status == DownloadStatus.COMPLETED
+                    }
+                    Button(onClick = { onPack(id) }, enabled = !isDownloading && !installed,
+                        modifier = Modifier.fillMaxWidth()) {
+                        val title = if (id == CompactPlan.EUROPE) "Вся Европа · карта z11" else "Вся Европа · граф дорог"
+                        Text(title + if (installed) " ✓" else "")
+                    }
+                }
+                Text("По странам · карта z11 и граф дорог", modifier = Modifier.padding(8.dp))
+            }
             items(countries, key = { it.countryCode }) { country ->
                 Card(
                     modifier = Modifier
@@ -546,14 +589,14 @@ private fun CountryDownloadConfirmationDialog(
         title = { Text(country.name) },
         text = {
             Column {
-                Text("Download the entire country as one offline area?")
+                Text("Скачать карту страны и все уровни дорожного графа?")
                 Text(
-                    "Estimated basemap tiles: $estimatedTileCount",
+                    "Фрагментов карты: $estimatedTileCount",
                     modifier = Modifier.padding(top = 8.dp),
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    "Routing tiles and geocoder data are downloaded by the existing offline pipeline after the basemap stage.",
+                    "Адресный поиск онлайн. Без сети используйте координаты. Граф дорог может занять несколько ГБ.",
                     modifier = Modifier.padding(top = 8.dp),
                     style = MaterialTheme.typography.bodySmall
                 )

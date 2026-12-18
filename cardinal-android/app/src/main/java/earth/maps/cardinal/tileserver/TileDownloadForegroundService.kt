@@ -74,6 +74,8 @@ class TileDownloadForegroundService : Service() {
 
     private val _downloadProgress: MutableStateFlow<DownloadProgress?> = MutableStateFlow(null)
 
+    val progress = _downloadProgress.asStateFlow()
+    val lastFailure = MutableStateFlow<String?>(null)
     private val _isDownloading = MutableStateFlow(false)
     val isDownloading: StateFlow<Boolean> = _isDownloading.asStateFlow()
 
@@ -131,7 +133,7 @@ class TileDownloadForegroundService : Service() {
         }
 
         private fun calculateUnifiedProgress(): Float {
-            val stageProgressFraction = stageTotal?.let { stageProgress.toFloat() / stageTotal.toFloat() } ?: 0.0f
+            val stageProgressFraction = if (stageTotal > 0) stageProgress.toFloat() / stageTotal else 0f
             return when (currentStage) {
                 DownloadStage.BASEMAP -> stageProgressFraction * 0.6f
                 DownloadStage.VALHALLA -> 0.6f + stageProgressFraction * 0.2f
@@ -333,6 +335,8 @@ class TileDownloadForegroundService : Service() {
 
         Log.d(TAG, "Starting download for area: $areaName (ID: $areaId)")
 
+        lastFailure.value = null
+        _isPaused.value = false
         _isDownloading.value = true
         val progress = DownloadProgress(
             areaId = areaId, areaName = areaName, currentStage = DownloadStage.BASEMAP
@@ -369,8 +373,10 @@ class TileDownloadForegroundService : Service() {
                     boundingBox, minZoom, maxZoom, areaId, areaName
                 )
                 handleDownloadJobSuccess()
-
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                lastFailure.value = e.message ?: "Ошибка загрузки"
                 Log.e(TAG, "Error during download", e)
                 // Handle download failure
                 handleDownloadCompletion(areaId, false, 0L)
@@ -523,6 +529,35 @@ class TileDownloadForegroundService : Service() {
         stopForegroundIfStarted()
     }
 
+    fun startPack(id: String, box: BoundingBox, name: String) {
+        if (_isDownloading.value) return
+        serviceScope.launch {
+            try {
+                val area = offlineAreaDao.getOfflineAreaById(id)
+                if (area == null) {
+                    tileDownloadManager.createNewOfflineArea(id, name, box, 5, CompactPlan.MAX_ZOOM)
+                } else {
+                    if (area.status == DownloadStatus.COMPLETED) return@launch
+                    offlineAreaDao.updateOfflineArea(area.copy(paused = false, status = DownloadStatus.DOWNLOADING_BASEMAP))
+                }
+                _isPaused.value = false
+                startForegroundService(Intent(this@TileDownloadForegroundService,
+                    TileDownloadForegroundService::class.java).setAction(ACTION_START_DOWNLOAD))
+            } catch (e: Exception) {
+                lastFailure.value = e.message ?: "Ошибка запуска"
+                tileDownloadManager.updateAreaStatus(id, DownloadStatus.FAILED)
+            }
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopDownloadJob()
+        _isDownloading.value = false
+        lastFailure.value = "Лимит Android. Нажмите «Продолжить»."
+        stopForegroundIfStarted()
+        stopSelf()
+    }
+
     fun startDownload(boundingBox: BoundingBox, minZoom: Int, maxZoom: Int, areaName: String) {
         val areaId = UUID.randomUUID().toString()
         tileDownloadManager.downloadTiles(boundingBox, minZoom, maxZoom, areaId, areaName)
@@ -583,7 +618,7 @@ class TileDownloadForegroundService : Service() {
             }
 
             // Process areas one by one
-            for (area in pendingAreas) {
+            for (area in pendingAreas.take(1)) {
                 Log.d(TAG, "Processing download for area: ${area.name}")
 
                 // Start the download
@@ -662,8 +697,8 @@ class TileDownloadForegroundService : Service() {
         Log.d(TAG, "TileDownloadForegroundService destroyed")
         stopDownloadJob()
 
-        // Cancel any pending notification updates
         notificationUpdateJob?.cancel()
         notificationUpdateJob = null
+        serviceScope.coroutineContext[Job]?.cancel()
     }
 }

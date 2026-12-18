@@ -83,4 +83,14 @@ class GeoIntentParserTest {
 
         assertNull(result)
     }
+
+    @Test fun geoShareAndSharedText() {
+        val uri = Uri.parse("geo:0,0?q=52.4064%2C16.9252(Brama+1)&z=16")
+        assertEquals("Brama 1", GeoIntentParser.parse(uri)!!.name)
+        assertEquals(16.9252, GeoIntentParser.parse(uri)!!.latLng.longitude, 0.0)
+        assertEquals(-1.5, GeoIntentParser.sharedPoint("51.1, -1.5")!!.latLng.longitude, 0.0)
+        assertEquals(52.4, GeoIntentParser.sharedPoint("google.navigation:q=52.4,16.9")!!.latLng.latitude, 0.0)
+        assertNull(GeoIntentParser.sharedPoint("https://www.google.com/maps/@52.4,16.9,17z"))
+        assertNull(GeoIntentParser.sharedPoint("geo:0,0?q=99.9,16.9"))
+    }
 }

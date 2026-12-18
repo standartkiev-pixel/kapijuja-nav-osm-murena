@@ -32,23 +32,23 @@ object GeoIntentParser {
     private const val MAX_LONGITUDE = 180.0
 
     fun parse(data: Uri): ParsedGeoIntent? {
-        if (data.scheme != "geo") return null
+        if (data.scheme != "geo" && data.scheme != "google.navigation") return null
 
-        val query = data.safeQueryParameter("q")
-        val queryCoordinateText = query
-            ?.substringBefore('(')
-            ?.takeIf { it.contains(',') }
-        val coordinates = parseCoordinatePair(queryCoordinateText ?: data.geoCoordinateText())
-            ?: return null
+        val query = data.safeQueryParameter("q")?.replace('+', ' ')?.trim()
+        val fromQuery = query?.let { parseCoordinatePair(it.substringBefore('(')) }
+        val coordinates = fromQuery ?: parseCoordinatePair(data.geoCoordinateText()
+            .substringBefore(';').substringBefore('(')) ?: return null
+        if (query != null && fromQuery == null && coordinates.isZeroCoordinate()) return null
+        return ParsedGeoIntent(query.placeName(fromQuery != null), coordinates)
+    }
 
-        if (query != null && queryCoordinateText == null && coordinates.isZeroCoordinate()) {
-            return null
-        }
-
-        return ParsedGeoIntent(
-            name = query.placeName(queryCoordinateText != null),
-            latLng = coordinates
-        )
+    fun sharedPoint(text: String): ParsedGeoIntent? {
+        val value = text.trim().replace('−','-')
+        if (value.startsWith("geo:") || value.startsWith("google.navigation:"))
+            return parse(Uri.parse(value))
+        return value.lineSequence().mapNotNull { line ->
+            parseCoordinatePair(line.trim().removeSurrounding("(", ")"))
+        }.singleOrNull()?.let { ParsedGeoIntent(null, it) }
     }
 
     private fun Uri.safeQueryParameter(name: String): String? {
@@ -56,8 +56,8 @@ object GeoIntentParser {
             return getQueryParameter(name)
         }
 
-        return encodedSchemeSpecificPart
-            ?.substringAfter('?', missingDelimiterValue = "")
+        val part = encodedSchemeSpecificPart ?: return null
+        return (if (scheme == "google.navigation") part else part.substringAfter('?', ""))
             ?.takeIf { it.isNotBlank() }
             ?.split('&')
             ?.firstNotNullOfOrNull { parameter ->
@@ -87,7 +87,9 @@ object GeoIntentParser {
     }
 
     private fun parseCoordinatePair(text: String): LatLng? {
-        val parts = text.split(',', limit = 3)
+        val clean = text.trim()
+        if (!Regex("""[+-]?\d{1,3}(?:\.\d+)?\s*[,;]\s*[+-]?\d{1,3}(?:\.\d+)?""").matches(clean)) return null
+        val parts = clean.split(',', ';', limit = 3)
         if (parts.size != 2) return null
 
         val latitude = parts[0].trim().toDoubleOrNull()

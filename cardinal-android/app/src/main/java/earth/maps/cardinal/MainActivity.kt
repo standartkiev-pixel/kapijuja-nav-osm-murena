@@ -133,8 +133,6 @@ class MainActivity : ComponentActivity() {
         )
         private val GOOGLE_MAPS_DATA_COORDINATE_REGEX =
             Regex("""!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)""")
-        private val AT_COORDINATE_REGEX =
-            Regex("""@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)""")
         private val COORDINATE_PAIR_REGEX =
             Regex("""(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)""")
     }
@@ -285,23 +283,38 @@ class MainActivity : ComponentActivity() {
             savedListRepository.cleanupUnparentedElements()
         }
 
-        intent?.takeIf { it.action == Intent.ACTION_VIEW }?.let { intent ->
-            val data: Uri? = intent.data
-            if (data != null && data.scheme != null) {
-                when {
-                    data.scheme.equals("geo") -> handleGeoIntent(data)
-                    data.isSharedMapLinkUri() -> handleSharedMapLinkIntent(data)
-                    data.isGoogleMapsUri() -> handleGoogleMapsIntent(data)
-                }
-            }
-        }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private var resolvingLink: kotlinx.coroutines.Job? = null
+
     private fun handleLaunchIntent(launchIntent: Intent?) {
-        val viewIntent = launchIntent?.takeIf { it.action == Intent.ACTION_VIEW } ?: return
-        viewIntent.data
-            ?.takeIf { it.scheme == "geo" }
-            ?.let(::handleGeoIntent)
+        val viewIntent = launchIntent ?: return
+        resolvingLink?.cancel()
+        val data = when (viewIntent.action) {
+            Intent.ACTION_SEND -> {
+                val shared = viewIntent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(8192) ?: return
+                val point = GeoIntentParser.sharedPoint(shared)
+                if (point != null) {
+                    navigateToPlace(locationRepository.fromNameAndLatLng(name = point.name, latLng = point.latLng))
+                    return
+                }
+                Regex("""https?://[^\s]+""").find(shared)?.value?.let { Uri.parse(it) }
+            }
+            Intent.ACTION_VIEW -> viewIntent.data
+            else -> null
+        }
+        when {
+            data == null -> Unit
+            data.scheme == "geo" || data.scheme == "google.navigation" -> handleGeoIntent(data)
+            data.isSharedMapLinkUri() -> handleSharedMapLinkIntent(data)
+            data.isGoogleMapsUri() -> handleGoogleMapsIntent(data)
+        }
 
         if (deepLinkDestination == null) {
             deepLinkDestination = routeForDeepLinkDestination(
@@ -439,7 +452,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (data.isGoogleMapsShortUri()) {
-            lifecycleScope.launch {
+            resolvingLink = lifecycleScope.launch {
                 resolveRedirectUri(data)?.let { resolvedUri ->
                     parseGoogleMapsIntent(resolvedUri)?.let { place ->
                         navigateToPlace(place)
@@ -490,31 +503,18 @@ class MainActivity : ComponentActivity() {
 
     private fun parseGoogleMapsIntent(data: Uri): Place? {
         val decodedUrl = Uri.decode(data.toString())
-        val coordinates = extractGoogleMapsCoordinates(decodedUrl)
-            ?: extractCoordinatePair(
-                data.getQueryParameter("query")
-                    ?: data.getQueryParameter("q")
-                    ?: data.getQueryParameter("ll")
-                    ?: data.getQueryParameter("center")
-                    ?: data.getQueryParameter("destination")
-                    ?: data.getQueryParameter("daddr")
-            )
+        // A Google @lat,lon is the viewport. It may be kilometres from the selected gate.
+        val coordinates = listOf("destination", "daddr", "query", "q").firstNotNullOfOrNull {
+            extractCoordinatePair(data.getQueryParameter(it))
+        } ?: GOOGLE_MAPS_DATA_COORDINATE_REGEX.findAll(decodedUrl).lastOrNull()?.toLatLng(1, 2)
+            ?: Regex("""/maps/(?:place|search)/(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)""")
+                .find(decodedUrl)?.toLatLng(1, 2)
             ?: return null
 
         return locationRepository.fromNameAndLatLng(
             name = data.googleMapsPlaceName(),
             latLng = coordinates
         )
-    }
-
-    private fun extractGoogleMapsCoordinates(text: String): LatLng? {
-        return GOOGLE_MAPS_DATA_COORDINATE_REGEX.find(text)?.toLatLng(
-            latitudeGroup = 1,
-            longitudeGroup = 2
-        ) ?: AT_COORDINATE_REGEX.find(text)?.toLatLng(
-            latitudeGroup = 1,
-            longitudeGroup = 2
-        ) ?: extractCoordinatePair(text)
     }
 
     private fun extractCoordinatePair(text: String?): LatLng? {
@@ -565,6 +565,10 @@ class MainActivity : ComponentActivity() {
         var currentUrl = data.toString()
         repeat(MAX_GOOGLE_MAPS_REDIRECTS) {
             try {
+                val next = Uri.parse(currentUrl)
+                if (next.scheme != "https" || !next.isGoogleMapsUri() || next.port !in setOf(-1,443) ||
+                    next.userInfo != null) return@withContext null
+                if (!next.isGoogleMapsShortUri()) return@withContext next
                 val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
                     requestMethod = "GET"
@@ -587,7 +591,7 @@ class MainActivity : ComponentActivity() {
                 return@withContext null
             }
         }
-        Uri.parse(currentUrl)
+        Uri.parse(currentUrl).takeIf { it.isGoogleMapsUri() }
     }
 
     override fun onStart() {

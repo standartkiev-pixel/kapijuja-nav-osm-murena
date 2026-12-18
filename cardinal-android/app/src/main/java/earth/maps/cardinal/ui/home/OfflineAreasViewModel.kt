@@ -37,7 +37,11 @@ import earth.maps.cardinal.tileserver.DownloadStage
 import earth.maps.cardinal.tileserver.PermissionRequestManager
 import earth.maps.cardinal.tileserver.TileDownloadForegroundService
 import earth.maps.cardinal.tileserver.calculateTileRange
+import earth.maps.cardinal.tileserver.CompactPlan
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -111,21 +115,45 @@ class OfflineAreasViewModel @Inject constructor(
     /**
      * Called when ViewModel is created to sync with any ongoing downloads
      */
+    val progressText = mutableStateOf("")
     private fun syncWithOngoingDownloads() {
-        viewModelScope.launch {
-            // Give service binding a moment to establish
-            delay(500)
-
-            if (isBound && serviceBinder != null) {
-                val service = serviceBinder!!.getService()
-                // Check if service is currently downloading
-                val isServiceDownloading = service.isDownloading.value
-                if (isServiceDownloading) {
-                    // The StateFlow observations should handle the rest
+        val service = serviceBinder?.getService() ?: return
+        progressJob?.cancel()
+        progressJob = viewModelScope.launch {
+            combine(service.isDownloading, service.progress, service.lastFailure) { busy, progress, error ->
+                Triple(busy, progress, error)
+            }.collect { (busy, progress, error) ->
+                isDownloading.value = busy
+                progressText.value = when {
+                    error != null -> error
+                    busy && progress != null -> {
+                        val label = if (progress.currentStage == DownloadStage.VALHALLA) "Граф" else "Карта"
+                        "${progress.areaName} · $label  ${progress.stageProgress} / ${progress.stageTotal}"
+                    }
+                    else -> ""
                 }
             }
         }
     }
+
+    private suspend fun downloader(): TileDownloadForegroundService? {
+        repeat(50) {
+            serviceBinder?.getService()?.let { return it }
+            delay(100)
+        }
+        progressText.value = "Не удалось подключиться к службе загрузки"
+        return null
+    }
+
+    fun startPack(id: String, box: BoundingBox, name: String) {
+        viewModelScope.launch {
+            if (permissionRequestManager.shouldRequestNotificationPermission(context))
+                permissionRequestManager.requestNotificationPermissionAndWaitForResult()
+            downloader()?.startPack(id, box, name)
+        }
+    }
+
+    fun pause() { serviceBinder?.getService()?.pauseDownload() }
 
     private fun loadOfflineAreas() {
         viewModelScope.launch {
@@ -145,7 +173,7 @@ class OfflineAreasViewModel @Inject constructor(
                 permissionRequestManager.requestNotificationPermissionAndWaitForResult()
             }
 
-            serviceBinder?.getService()?.startDownload(
+            downloader()?.startDownload(
                 boundingBox,
                 OFFLINE_AREA_MIN_ZOOM,
                 OFFLINE_AREA_MAX_ZOOM,
@@ -157,7 +185,9 @@ class OfflineAreasViewModel @Inject constructor(
     fun deleteOfflineArea(offlineArea: OfflineArea) {
         viewModelScope.launch {
             // Delete tiles from the single database
-            serviceBinder?.getService()?.deleteTilesForArea(offlineArea.id)
+            val service = downloader() ?: return@launch
+            if (service.isDownloading.value) return@launch
+            withContext(Dispatchers.IO) { service.deleteTilesForArea(offlineArea.id) }
 
             // Delete the offline area entry from Room database
             offlineAreaRepository.deleteOfflineArea(offlineArea)
@@ -243,7 +273,7 @@ class OfflineAreasViewModel @Inject constructor(
 
     companion object {
         const val OFFLINE_AREA_MIN_ZOOM = 5
-        const val OFFLINE_AREA_MAX_ZOOM = 14
+        const val OFFLINE_AREA_MAX_ZOOM = CompactPlan.MAX_ZOOM
     }
 
     /**
