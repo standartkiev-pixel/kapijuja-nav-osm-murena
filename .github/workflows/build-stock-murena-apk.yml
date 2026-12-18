@@ -3,7 +3,7 @@ name: Build Kapijuja Murena ARM64 debug APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, critical-pass-2026-09-03 ]
+    branches: [ main, critical-pass-2026-09-03, experiment/europe-z11-geoshare ]
     paths:
       - 'cardinal-android/**'
       - 'cardinal-geocoder/**'
@@ -27,7 +27,34 @@ env:
   VERSION_NAME: kapijuja-final-${{ github.run_number }}
 
 jobs:
+  check-map-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check sample map and routing tiles near Poznan
+        run: |
+          python3 - <<'PYTHON'
+          import math, urllib.request
+          lat, lon = 52.4064, 16.9252
+          urls = []
+          for z in (5,11,14):
+              x = int((lon + 180) / 360 * 2**z)
+              y = int((1-math.asinh(math.tan(math.radians(lat)))/math.pi)/2 * 2**z)
+              urls.append(f"tiles/planet-260112/planet/{z}/{x}/{y}.mvt")
+          for level, size in enumerate((4,1,0.25)):
+              n = int((lat + 90)/size) * int(360/size) + int((lon + 180)/size)
+              groups = ([n//1000000] if level == 2 else []) + [n//1000%1000,n%1000]
+              urls.append(f"valhalla-250825/{level}/" + "/".join(f"{g:03d}" for g in groups) + ".gph")
+          for path in urls:
+              try:
+                  with urllib.request.urlopen("https://tiles.maps.murena.com/"+path,timeout=15) as r:
+                      print(path, r.status, r.headers.get("Content-Type"), r.headers.get("Content-Encoding"), r.headers.get("Content-Length"), r.read(16).hex())
+              except Exception as e:
+                  print("::warning::",path,str(e))
+          PYTHON
+
   build-arm64-debug:
+    if: github.event.head_commit.message != 'Check Murena offline endpoints for Europe experiment' 
     runs-on: ubuntu-latest
     container:
       image: cimg/android:2026.07.1-ndk
