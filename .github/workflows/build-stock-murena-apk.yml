@@ -28,13 +28,14 @@ env:
 
 jobs:
   check-map-host:
+    if: github.ref_name == 'experiment/europe-z11-geoshare'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - name: Check sample map and routing tiles near Poznan
         run: |
           python3 - <<'PYTHON'
-          import math, urllib.request
+          import gzip, math, pathlib, urllib.request
           lat, lon = 52.4064, 16.9252
           urls = []
           for z in (5,11,14):
@@ -48,13 +49,41 @@ jobs:
           for path in urls:
               try:
                   with urllib.request.urlopen("https://tiles.maps.murena.com/"+path,timeout=15) as r:
-                      print(path, r.status, r.headers.get("Content-Type"), r.headers.get("Content-Encoding"), r.headers.get("Content-Length"), r.read(16).hex())
+                      raw = r.read()
+                      if raw[:2] == b"\x1f\x8b":
+                          raw = gzip.decompress(raw)
+                      print(path, r.status, len(raw), raw[:16].hex())
+                      if path.endswith(".gph"):
+                          file = pathlib.Path("graph", path.split("/",1)[1])
+                          file.parent.mkdir(parents=True, exist_ok=True)
+                          file.write_bytes(raw)
+                      else:
+                          assert raw[0] == 26
               except Exception as e:
                   print("::warning::",path,str(e))
+                  raise
+          PYTHON
+      - name: Smoke test downloaded graph using a standalone Valhalla engine
+        run: |
+          python3 -m pip install --quiet --only-binary=:all: pyvalhalla==3.8.2
+          python3 - <<'PYTHON'
+          import os, json
+          from valhalla import Actor, get_config
+          config = get_config()
+          config["mjolnir"]["tile_dir"] = os.path.abspath("graph")
+          config["mjolnir"].pop("tile_extract", None)
+          config["mjolnir"].pop("tile_url", None)
+          actor = Actor(config)
+          for mode in ("auto","truck"):
+              data = actor.route({"costing":mode, "locations":[{"lat":52.417,"lon":16.850},{"lat":52.389,"lon":16.851}]})
+              if isinstance(data, str):
+                  data = json.loads(data)
+              trip = data["trip"]
+              print(mode, "km", trip["summary"]["length"], "maneuvers", len(trip["legs"][0]["maneuvers"]))
+              assert trip["summary"]["length"] > 0
           PYTHON
 
   build-arm64-debug:
-    if: github.event.head_commit.message != 'Check Murena offline endpoints for Europe experiment' 
     runs-on: ubuntu-latest
     container:
       image: cimg/android:2026.07.1-ndk

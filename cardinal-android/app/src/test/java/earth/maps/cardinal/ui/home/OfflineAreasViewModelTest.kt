@@ -118,6 +118,8 @@ class OfflineAreasViewModelTest {
         // Mock the service binder
         every { mockServiceBinder.getService() } returns mockService
         every { mockService.isDownloading } returns MutableStateFlow(false)
+        every { mockService.progress } returns MutableStateFlow<TileDownloadForegroundService.DownloadProgress?>(null)
+        every { mockService.lastFailure } returns MutableStateFlow<String?>(null)
         every { mockPermissionRequestManager.shouldRequestNotificationPermission(mockContext) } returns false
         coEvery {
             mockPermissionRequestManager.requestNotificationPermissionAndWaitForResult()
@@ -267,7 +269,8 @@ class OfflineAreasViewModelTest {
         isBoundField.isAccessible = true
         isBoundField.set(viewModel, true)
 
-        viewModel.deleteOfflineArea(testOfflineArea)
+        every { mockService.deleteTilesForArea(testOfflineArea.id) } returns true
+        viewModel.deleteOfflineArea(testOfflineArea).join()
         advanceUntilIdle()
 
         verify { mockService.deleteTilesForArea(testOfflineArea.id) }

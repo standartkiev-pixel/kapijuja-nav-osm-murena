@@ -182,16 +182,18 @@ class OfflineAreasViewModel @Inject constructor(
         }
     }
 
-    fun deleteOfflineArea(offlineArea: OfflineArea) {
-        viewModelScope.launch {
+    fun deleteOfflineArea(offlineArea: OfflineArea): Job = viewModelScope.launch {
             // Delete tiles from the single database
             val service = downloader() ?: return@launch
             if (service.isDownloading.value) return@launch
-            withContext(Dispatchers.IO) { service.deleteTilesForArea(offlineArea.id) }
+            val removed = withContext(Dispatchers.IO) { service.deleteTilesForArea(offlineArea.id) }
+            if (!removed) {
+                progressText.value = "Ошибка удаления. Данные сохранены в списке."
+                return@launch
+            }
 
             // Delete the offline area entry from Room database
             offlineAreaRepository.deleteOfflineArea(offlineArea)
-        }
     }
 
     /**

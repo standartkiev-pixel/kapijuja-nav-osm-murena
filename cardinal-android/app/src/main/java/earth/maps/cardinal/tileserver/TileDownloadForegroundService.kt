@@ -115,7 +115,6 @@ class TileDownloadForegroundService : Service() {
         val isCompleted: Boolean = false,
         val hasError: Boolean = false
     ) {
-        // Unified progress calculation with 3 stages (33.3% each)
         val unifiedProgress: Float get() = calculateUnifiedProgress()
 
         fun describe(): String {
@@ -134,6 +133,10 @@ class TileDownloadForegroundService : Service() {
 
         private fun calculateUnifiedProgress(): Float {
             val stageProgressFraction = if (stageTotal > 0) stageProgress.toFloat() / stageTotal else 0f
+            if ((areaId == CompactPlan.EUROPE && currentStage == DownloadStage.BASEMAP) ||
+                (areaId == CompactPlan.EUROPE_ROADS && currentStage == DownloadStage.VALHALLA)) {
+                return stageProgressFraction.coerceIn(0f, 1f)
+            }
             return when (currentStage) {
                 DownloadStage.BASEMAP -> stageProgressFraction * 0.6f
                 DownloadStage.VALHALLA -> 0.6f + stageProgressFraction * 0.2f
@@ -174,7 +177,7 @@ class TileDownloadForegroundService : Service() {
                 )
                 if (foregroundStarted) {
                     serviceScope.launch {
-                        processDownloadQueue()
+                        processDownloadQueue(intent?.getStringExtra("pack"))
                     }
                 } else {
                     stopSelf()
@@ -391,7 +394,7 @@ class TileDownloadForegroundService : Service() {
 
         val areas = offlineAreaDao.getAllOfflineAreas().first()
         val remainingAreas = areas.filter {
-            it.shouldAutomaticallyResume()
+            it.shouldAutomaticallyResume() && it.maxZoom <= CompactPlan.MAX_ZOOM
         }
 
         if (remainingAreas.isNotEmpty()) {
@@ -427,7 +430,7 @@ class TileDownloadForegroundService : Service() {
         // Check if there are more downloads in the queue
         val areas = offlineAreaDao.getAllOfflineAreas().first()
         val remainingAreas = areas.filter {
-            it.shouldAutomaticallyResume()
+            it.shouldAutomaticallyResume() && it.maxZoom <= CompactPlan.MAX_ZOOM
         }
 
         if (remainingAreas.isNotEmpty()) {
@@ -538,11 +541,13 @@ class TileDownloadForegroundService : Service() {
                     tileDownloadManager.createNewOfflineArea(id, name, box, 5, CompactPlan.MAX_ZOOM)
                 } else {
                     if (area.status == DownloadStatus.COMPLETED) return@launch
-                    offlineAreaDao.updateOfflineArea(area.copy(paused = false, status = DownloadStatus.DOWNLOADING_BASEMAP))
+                    // An old z14 download must not take over the compact queue.
+                    offlineAreaDao.updateOfflineArea(area.copy(paused = false, maxZoom = CompactPlan.MAX_ZOOM,
+                        status = DownloadStatus.DOWNLOADING_BASEMAP))
                 }
                 _isPaused.value = false
                 startForegroundService(Intent(this@TileDownloadForegroundService,
-                    TileDownloadForegroundService::class.java).setAction(ACTION_START_DOWNLOAD))
+                    TileDownloadForegroundService::class.java).setAction(ACTION_START_DOWNLOAD).putExtra("pack", id))
             } catch (e: Exception) {
                 lastFailure.value = e.message ?: "Ошибка запуска"
                 tileDownloadManager.updateAreaStatus(id, DownloadStatus.FAILED)
@@ -599,13 +604,13 @@ class TileDownloadForegroundService : Service() {
     }
 
 
-    private suspend fun processDownloadQueue() {
+    private suspend fun processDownloadQueue(preferred: String? = null) {
         Log.d(TAG, "Processing download queue")
 
         try {
             val areas = offlineAreaDao.getAllOfflineAreas().first()
             val pendingAreas = areas.filter {
-                it.shouldAutomaticallyResume()
+                it.shouldAutomaticallyResume() && it.maxZoom <= CompactPlan.MAX_ZOOM
             }
 
             Log.d(TAG, "Found ${pendingAreas.size} areas to process")
@@ -618,7 +623,7 @@ class TileDownloadForegroundService : Service() {
             }
 
             // Process areas one by one
-            for (area in pendingAreas.take(1)) {
+            for (area in pendingAreas.sortedByDescending { it.id == preferred }.take(1)) {
                 Log.d(TAG, "Processing download for area: ${area.name}")
 
                 // Start the download
@@ -636,29 +641,26 @@ class TileDownloadForegroundService : Service() {
     fun pauseDownload() {
         Log.d(TAG, "Pausing download")
 
+        val currentProgress = _downloadProgress.value
+        val stopping = downloadJob
         stopDownloadJob()
-        _isDownloading.value = false
         _isPaused.value = true
 
-        // Update the current offline area to mark it as paused
         serviceScope.launch {
-            val currentProgress = _downloadProgress.value
-            if (currentProgress == null) {
-                Log.d(TAG, "Progress was null while attempting to pause download")
-                return@launch
-            }
-            if (currentProgress.areaId.isNotEmpty()) {
-                val area = offlineAreaDao.getOfflineAreaById(currentProgress.areaId)
-                if (area != null) {
-                    val pausedArea = area.copy(paused = true)
-                    offlineAreaDao.updateOfflineArea(pausedArea)
-                    Log.d(TAG, "Marked area ${currentProgress.areaId} as paused in database")
+            try {
+                stopping?.join()
+                val id = currentProgress?.areaId
+                if (!id.isNullOrEmpty()) {
+                    offlineAreaDao.getOfflineAreaById(id)?.let { area ->
+                        if (area.isIncomplete()) offlineAreaDao.updateOfflineArea(area.copy(paused = true))
+                    }
                 }
+            } finally {
+                stopForegroundIfStarted()
+                _isDownloading.value = false
+                stopSelf()
             }
         }
-
-        // Update notification to show paused state
-        updateNotificationDebounced(immediate = true)
     }
 
     fun deleteTilesForArea(areaId: String): Boolean {

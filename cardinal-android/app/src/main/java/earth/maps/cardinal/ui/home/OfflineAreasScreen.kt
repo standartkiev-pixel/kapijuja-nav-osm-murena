@@ -546,11 +546,14 @@ private fun EuropeCountryDownloadScreen(
                 Text("По странам · карта z11 и граф дорог", modifier = Modifier.padding(8.dp))
             }
             items(countries, key = { it.countryCode }) { country ->
+                val installed = viewModel.offlineAreas.value.any {
+                    it.id == "country-z11-" + country.countryCode && it.status == DownloadStatus.COMPLETED
+                }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
-                        .clickable(enabled = !isDownloading) { onCountrySelected(country) },
+                        .clickable(enabled = !isDownloading && !installed) { onCountrySelected(country) },
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                 ) {
                     Row(
@@ -569,7 +572,7 @@ private fun EuropeCountryDownloadScreen(
                             OfflineAreasViewModel.OFFLINE_AREA_MIN_ZOOM,
                             OfflineAreasViewModel.OFFLINE_AREA_MAX_ZOOM
                         )
-                        Text("~$count tiles", style = MaterialTheme.typography.bodySmall)
+                        Text(if (installed) "✓" else "~$count тайлов", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
